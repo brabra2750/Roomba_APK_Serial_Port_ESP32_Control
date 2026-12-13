@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "667017398998",
+    "project_id": "roomba-9cb04",
+    "storage_bucket": "roomba-9cb04.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:667017398998:android:576866875319b3b6e95777",
+        "android_client_info": {
+          "package_name": "com.roomba.roombaapk"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDYH1GH2_-mO1HYBp2OlqKRQZwMiQIsw3w"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

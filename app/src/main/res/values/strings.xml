@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Roomba</string>
+    <string name="splash_title">Roomba</string>
+    <string name="splash_subtitle">Prêt à nettoyer</string>
+</resources>
