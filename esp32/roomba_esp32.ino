@@ -21,19 +21,19 @@
 #include <Update.h>
 
 // ===================== CONFIGURATION À MODIFIER =============================
-const char* WIFI_SSID     = "Roomba Moustache";
-const char* WIFI_PASSWORD = "Moustache";
-const char* MDNS_HOSTNAME = "roomba";          // Accessible via roomba.local
-const uint16_t HTTP_PORT  = 80;
-const char* API_TOKEN     = "012345678910";                // Laisser "" si aucun mot de passe, sinon identique à l'app
+const char* WIFI_SSID     = "Roomba Moustache"; // Nom de votre WIFI
+const char* WIFI_PASSWORD = "Moustache";        // Mot de Passe WIFI, laisser "" si aucun mot de passe
+const char* MDNS_HOSTNAME = "roomba";           // Accessible via roomba.local
+const uint16_t HTTP_PORT  = 80;                 // Port de connexion au Roomba
+const char* API_TOKEN     = "012345678910";     // Laisser "" si aucun mot de passe, sinon identique à l'app
 
 const char* ROOMBA_MODEL  = "iRobot Roomba 866";
 const char* FW_VERSION    = "ESP32-WROOM-32UE v1.6.0";
 
 // Broches UART2 + BRC vers Roomba
-#define ROOMBA_RX_PIN   16   // Relié au TXD du Roomba (avec pont diviseur 5V -> 3.3V)
-#define ROOMBA_TX_PIN   17   // Relié au RXD du Roomba
-#define ROOMBA_BRC_PIN   14   // Broche BRC (réveil)
+#define ROOMBA_RX_PIN   16     // Relié au TXD du Roomba (avec pont diviseur 5V -> 3.3V)
+#define ROOMBA_TX_PIN   17     // Relié au RXD du Roomba
+#define ROOMBA_BRC_PIN   14    // Broche BRC (réveil)
 #define ROOMBA_BAUD     115200 // Mettre 57600 pour anciens Roomba série 400
 // ============================================================================
 
