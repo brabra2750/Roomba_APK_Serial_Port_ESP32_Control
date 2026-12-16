@@ -79,6 +79,15 @@ interface CleaningCycleDao {
     @Query("UPDATE cleaning_cycles SET isSynced = 1 WHERE id = :id")
     suspend fun markSynced(id: String)
 
+    @Query("DELETE FROM cleaning_cycles WHERE isSynced = 1")
+    suspend fun clearSynced()
+
+    @Query("DELETE FROM cleaning_cycles WHERE isSynced = 1 AND id NOT IN (:remoteIds)")
+    suspend fun deleteSyncedMissing(remoteIds: List<String>)
+
+    @Query("DELETE FROM cleaning_cycles WHERE timestampMillis <= :timestampMillis")
+    suspend fun deleteAtOrBefore(timestampMillis: Long)
+
     @Query("DELETE FROM cleaning_cycles")
     suspend fun clearAll()
 }
@@ -118,6 +127,16 @@ class CleaningCycleRepository(context: Context) {
     suspend fun mergeRemote(entries: List<CleaningCycleEntity>) {
         entries.forEach { dao.insertIfMissing(it.copy(isSynced = true)) }
     }
+
+    suspend fun replaceSyncedRemote(entries: List<CleaningCycleEntity>, resetAtMillis: Long = 0L) {
+        if (resetAtMillis > 0L) dao.deleteAtOrBefore(resetAtMillis)
+        val remoteIds = entries.map { it.id }
+        if (remoteIds.isEmpty()) dao.clearSynced()
+        else dao.deleteSyncedMissing(remoteIds)
+        mergeRemote(entries.filter { it.timestampMillis > resetAtMillis })
+    }
+
+    suspend fun deleteAtOrBefore(timestampMillis: Long) = dao.deleteAtOrBefore(timestampMillis)
 
     suspend fun clearAll() = dao.clearAll()
 }

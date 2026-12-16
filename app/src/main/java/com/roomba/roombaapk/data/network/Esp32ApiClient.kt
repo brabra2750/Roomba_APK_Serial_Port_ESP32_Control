@@ -8,10 +8,13 @@ import com.roomba.roombaapk.data.model.SuctionPower
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class Esp32ApiClient {
@@ -22,6 +25,12 @@ class Esp32ApiClient {
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(3000, TimeUnit.MILLISECONDS)
         .writeTimeout(2500, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val otaClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
         .build()
 
     suspend fun fetchStatus(settings: AppSettings): Result<RoombaState> = withContext(Dispatchers.IO) {
@@ -122,6 +131,46 @@ class Esp32ApiClient {
         }
     }
 
+    suspend fun uploadFirmware(settings: AppSettings, firmwareFile: File): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                check(firmwareFile.isFile && firmwareFile.length() > 0L) { "Fichier firmware vide." }
+                val binaryMediaType = "application/octet-stream".toMediaType()
+                val body = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart(
+                        "firmware",
+                        firmwareFile.name,
+                        firmwareFile.asRequestBody(binaryMediaType)
+                    )
+                    .build()
+                val request = buildRequest(settings, "/api/ota").post(body).build()
+                otaClient.newCall(request).execute().use { response ->
+                    val message = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val serverMessage = runCatching { JSONObject(message).optString("error") }
+                            .getOrDefault(message)
+                            .ifBlank { message }
+                        error("OTA refusée (HTTP ${response.code}) : $serverMessage")
+                    }
+                }
+            }
+        }
+
+    suspend fun resetStatistics(settings: AppSettings): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = "{}".toRequestBody(jsonMediaType)
+            val request = buildRequest(settings, "/api/stats/reset")
+                .post(payload)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    error("HTTP ${response.code}: ${response.message}")
+                }
+            }
+        }
+    }
+
     private fun buildRequest(settings: AppSettings, path: String): Request.Builder {
         val builder = Request.Builder().url("${settings.baseUrl}$path")
         if (settings.apiToken.isNotBlank()) {
@@ -170,7 +219,8 @@ class Esp32ApiClient {
             espIp = json.optString("ip", settings.espHost),
             espPort = settings.espPort,
             espUptimeSec = json.optLong("uptime_sec", 0L),
-            espFirmware = json.optString("firmware", "ESP32-OI"),
+            espFirmware = json.optString("firmware", "Version inconnue"),
+            otaEnabled = json.optBoolean("ota_enabled", false),
             roombaModel = json.optString("model", "iRobot Roomba"),
             binFull = json.optBoolean("bin_full", false),
             errorCode = errorCode,
@@ -196,8 +246,7 @@ class Esp32ApiClient {
             lastCycleError = json.optString("last_cycle_error").takeIf { it.isNotBlank() },
             sensors = sensors,
             latencyMs = latencyMs,
-            lastUpdatedMillis = System.currentTimeMillis(),
-            isDemo = false
+            lastUpdatedMillis = System.currentTimeMillis()
         )
     }
 }

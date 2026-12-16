@@ -18,10 +18,17 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.TimeUnit
 
 data class CycleSyncResult(val message: String, val transferred: Int = 0)
+
+data class RemoteCycleSnapshot(
+    val entries: List<CleaningCycleEntity>,
+    val resetAtMillis: Long
+)
 
 class FirebaseCycleSyncRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -52,75 +59,137 @@ class FirebaseCycleSyncRepository(context: Context) {
         firebaseAuth()?.signOut()
     }
 
+    suspend fun clearRemoteCycles(): Result<Unit> = historyOperationMutex.withLock {
+        runCatching {
+            val userId = if (isConfigured) firebaseAuth()?.currentUser?.uid else null
+            if (userId == null) return@runCatching
+            val firestore = FirebaseFirestore.getInstance()
+            val userDocument = firestore.collection("users").document(userId)
+            val resetAt = System.currentTimeMillis()
+            // Empêche un téléphone resté hors ligne de restaurer les anciens cycles.
+            userDocument.collection("metadata").document("sync")
+                .set(mapOf("historyResetAt" to resetAt)).await()
+
+            val collection = userDocument.collection("cycles")
+            while (true) {
+                val page = collection.limit(450).get().await()
+                if (page.isEmpty) break
+                val batch = firestore.batch()
+                page.documents.forEach { document -> batch.delete(document.reference) }
+                batch.commit().await()
+            }
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observeRemoteCycles(): Flow<List<CleaningCycleEntity>> = callbackFlow {
+    fun observeRemoteCycles(): Flow<RemoteCycleSnapshot> = callbackFlow {
         val user = firebaseAuth()?.currentUser
         if (user == null) {
             close()
             return@callbackFlow
         }
-        val registration = FirebaseFirestore.getInstance()
-            .collection("users").document(user.uid).collection("cycles")
+        val userDocument = FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        val cycleCollection = userDocument.collection("cycles")
+        var hasCycleSnapshot = false
+        var cycleEntries: List<CleaningCycleEntity> = emptyList()
+        var resetAtMillis: Long? = null
+
+        fun publishSnapshot() {
+            val resetAt = resetAtMillis ?: return
+            if (hasCycleSnapshot) {
+                trySend(RemoteCycleSnapshot(cycleEntries.filter { it.timestampMillis > resetAt }, resetAt))
+            }
+        }
+
+        val cyclesRegistration = cycleCollection.addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                close(error)
+            } else if (snapshot != null) {
+                cycleEntries = snapshot.documents.mapNotNull { document ->
+                    val time = document.getLong("timestampMillis") ?: return@mapNotNull null
+                    CleaningCycleEntity(
+                        id = document.id,
+                        timestampMillis = time,
+                        modeLabel = document.getString("modeLabel").orEmpty(),
+                        durationSec = (document.getLong("durationSec") ?: 0L).toInt(),
+                        areaM2 = (document.getDouble("areaM2") ?: 0.0).toFloat(),
+                        batteryDelta = (document.getLong("batteryDelta") ?: 0L).toInt(),
+                        statusLabel = document.getString("statusLabel").orEmpty(),
+                        isSuccess = document.getBoolean("isSuccess") ?: true,
+                        errorMessage = document.getString("errorMessage"),
+                        isSynced = true
+                    )
+                }
+                hasCycleSnapshot = true
+                publishSnapshot()
+            }
+        }
+        val metadataRegistration = userDocument.collection("metadata").document("sync")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(error)
-                } else if (snapshot != null) {
-                    val entries = snapshot.documents.mapNotNull { document ->
-                        val time = document.getLong("timestampMillis") ?: return@mapNotNull null
-                        CleaningCycleEntity(
-                            id = document.id,
-                            timestampMillis = time,
-                            modeLabel = document.getString("modeLabel").orEmpty(),
-                            durationSec = (document.getLong("durationSec") ?: 0L).toInt(),
-                            areaM2 = (document.getDouble("areaM2") ?: 0.0).toFloat(),
-                            batteryDelta = (document.getLong("batteryDelta") ?: 0L).toInt(),
-                            statusLabel = document.getString("statusLabel").orEmpty(),
-                            isSuccess = document.getBoolean("isSuccess") ?: true,
-                            errorMessage = document.getString("errorMessage"),
-                            isSynced = true
-                        )
-                    }
-                    trySend(entries)
+                } else {
+                    resetAtMillis = snapshot?.getLong("historyResetAt") ?: 0L
+                    publishSnapshot()
                 }
             }
-        awaitClose { registration.remove() }
+        awaitClose {
+            cyclesRegistration.remove()
+            metadataRegistration.remove()
+        }
     }
 
     suspend fun sync(): CycleSyncResult {
         if (!isConfigured) return CycleSyncResult("Firebase n’est pas encore configuré.")
         val user = firebaseAuth()?.currentUser ?: return CycleSyncResult("Connectez-vous pour synchroniser.")
-        return runCatching {
-            val collection = FirebaseFirestore.getInstance()
-                .collection("users").document(user.uid).collection("cycles")
-            var transferred = 0
+        return historyOperationMutex.withLock {
+            runCatching {
+                val firestore = FirebaseFirestore.getInstance()
+                val userDocument = firestore.collection("users").document(user.uid)
+                val resetAtMillis = userDocument.collection("metadata").document("sync")
+                    .get().await().getLong("historyResetAt") ?: 0L
+                val collection = userDocument.collection("cycles")
+                cycles.deleteAtOrBefore(resetAtMillis)
+                var transferred = 0
 
-            cycles.pendingSync().forEach { local ->
-                val document = collection.document(local.id)
-                val existing = document.get().await()
-                if (!existing.exists()) document.set(local.toCloudMap()).await()
-                cycles.markSynced(local.id)
-                transferred++
-            }
+                cycles.pendingSync().filter { it.timestampMillis > resetAtMillis }.forEach { local ->
+                    val document = collection.document(local.id)
+                    val existing = document.get().await()
+                    if (!existing.exists()) document.set(local.toCloudMap()).await()
+                    cycles.markSynced(local.id)
+                    transferred++
+                }
 
-            val remoteEntries = collection.get().await().documents.mapNotNull { document ->
-                val time = document.getLong("timestampMillis") ?: return@mapNotNull null
-                CleaningCycleEntity(
-                    id = document.id,
-                    timestampMillis = time,
-                    modeLabel = document.getString("modeLabel").orEmpty(),
-                    durationSec = (document.getLong("durationSec") ?: 0L).toInt(),
-                    areaM2 = (document.getDouble("areaM2") ?: 0.0).toFloat(),
-                    batteryDelta = (document.getLong("batteryDelta") ?: 0L).toInt(),
-                    statusLabel = document.getString("statusLabel").orEmpty(),
-                    isSuccess = document.getBoolean("isSuccess") ?: true,
-                    errorMessage = document.getString("errorMessage"),
-                    isSynced = true
-                )
+                val remoteSnapshot = collection.get().await()
+                val staleDocuments = remoteSnapshot.documents.filter { document ->
+                    (document.getLong("timestampMillis") ?: Long.MIN_VALUE) <= resetAtMillis
+                }
+                staleDocuments.chunked(450).forEach { stalePage ->
+                    val batch = firestore.batch()
+                    stalePage.forEach { document -> batch.delete(document.reference) }
+                    batch.commit().await()
+                }
+                val remoteEntries = remoteSnapshot.documents.mapNotNull { document ->
+                    val time = document.getLong("timestampMillis") ?: return@mapNotNull null
+                    if (time <= resetAtMillis) return@mapNotNull null
+                    CleaningCycleEntity(
+                        id = document.id,
+                        timestampMillis = time,
+                        modeLabel = document.getString("modeLabel").orEmpty(),
+                        durationSec = (document.getLong("durationSec") ?: 0L).toInt(),
+                        areaM2 = (document.getDouble("areaM2") ?: 0.0).toFloat(),
+                        batteryDelta = (document.getLong("batteryDelta") ?: 0L).toInt(),
+                        statusLabel = document.getString("statusLabel").orEmpty(),
+                        isSuccess = document.getBoolean("isSuccess") ?: true,
+                        errorMessage = document.getString("errorMessage"),
+                        isSynced = true
+                    )
+                }
+                cycles.replaceSyncedRemote(remoteEntries, resetAtMillis)
+                CycleSyncResult("Synchronisation terminée", transferred + remoteEntries.size)
+            }.getOrElse { error ->
+                CycleSyncResult("Échec de synchronisation : ${error.localizedMessage ?: "erreur réseau"}")
             }
-            cycles.mergeRemote(remoteEntries)
-            CycleSyncResult("Synchronisation terminée", transferred + remoteEntries.size)
-        }.getOrElse { error ->
-            CycleSyncResult("Échec de synchronisation : ${error.localizedMessage ?: "erreur réseau"}")
         }
     }
 
@@ -134,6 +203,10 @@ class FirebaseCycleSyncRepository(context: Context) {
         "isSuccess" to isSuccess,
         "errorMessage" to errorMessage
     )
+
+    private companion object {
+        val historyOperationMutex = Mutex()
+    }
 }
 
 class HistorySyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {

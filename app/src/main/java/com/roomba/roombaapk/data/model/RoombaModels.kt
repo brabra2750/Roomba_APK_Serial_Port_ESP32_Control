@@ -102,7 +102,8 @@ data class RoombaState(
     val espIp: String = "192.168.1.50",
     val espPort: Int = 80,
     val espUptimeSec: Long = 0,
-    val espFirmware: String = "ESP32-OI v1.5.0",
+    val espFirmware: String = "Version inconnue",
+    val otaEnabled: Boolean = false,
     val roombaModel: String = "iRobot Roomba 600/800",
     val binFull: Boolean = false,
     val errorCode: Int = 0,
@@ -129,7 +130,6 @@ data class RoombaState(
     val sensors: RoombaSensors = RoombaSensors(),
     val latencyMs: Long? = null,
     val lastUpdatedMillis: Long = 0L,
-    val isDemo: Boolean = true,
     val lastActionFeedback: String? = null
 )
 
@@ -161,14 +161,20 @@ data class AppSettings(
     val espPort: Int = 80,
     val apiToken: String = "",
     val pollingIntervalSec: Int = 2,
-    val demoMode: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.AUTO,
     val hapticEnabled: Boolean = true,
     val autoWakeBeforeClean: Boolean = true,
     val keepScreenOnManual: Boolean = true,
     val manualSpeedMmSec: Int = 220,
     val driveControlMode: DriveControlMode = DriveControlMode.DPAD,
-    val autoSyncMinutes: Int = 15
+    val autoSyncMinutes: Int = 15,
+    val notificationsEnabled: Boolean = true,
+    val showNotificationsWhileAppOpen: Boolean = true,
+    val lowBatteryAlertEnabled: Boolean = true,
+    val lowBatteryThresholdPercent: Int = 20,
+    val automaticSchedulesEnabled: Boolean = false,
+    val backgroundMonitoringEnabled: Boolean = false,
+    val hasCompletedFirstUse: Boolean = false
 ) {
     val baseUrl: String
         get() {

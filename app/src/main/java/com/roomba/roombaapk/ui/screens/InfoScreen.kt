@@ -53,6 +53,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -72,7 +75,8 @@ private const val ESP32_API_JSON_SAMPLE = """{
   "capacity_mah": 2580,
   "wifi_rssi": -54,
   "uptime_sec": 14820,
-  "firmware": "ESP32-OI v1.5.0",
+  "firmware": "ESP32-WROOM-32UE v1.6.0",
+  "ota_enabled": true,
   "model": "iRobot Roomba 675",
   "bin_full": false,
   "error_code": 0,
@@ -311,7 +315,8 @@ fun InfoScreen(
                                 "• GET /api/status -> JSON télémétrie Roomba\n" +
                                 "• POST /api/command -> {\"cmd\":\"clean|spot|dock|pause|resume|stop|wake|sleep|locate|reboot_esp\"}\n" +
                                 "• POST /api/drive -> {\"velocity\":-500..500, \"radius\":int}\n" +
-                                "• POST /api/motors -> {\"main_brush\":bool, \"side_brush\":bool, \"vacuum_on\":bool}",
+                                "• POST /api/motors -> {\"main_brush\":bool, \"side_brush\":bool, \"vacuum_on\":bool}\n" +
+                                "• POST /api/stats/reset -> efface les compteurs persistants et le dernier cycle",
                             style = MaterialTheme.typography.bodySmall
                         )
 
@@ -329,7 +334,9 @@ fun InfoScreen(
                         OutlinedButton(
                             onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("ESP32 Roomba JSON", ESP32_API_JSON_SAMPLE))
+                                cm.setPrimaryClip(
+                                    ClipData.newPlainText("ESP32 Roomba JSON", ESP32_API_JSON_SAMPLE)
+                                )
                                 copiedNotice = true
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -375,12 +382,82 @@ fun InfoScreen(
             title = { Text("Changelog Roomba") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                    Text(changelogText, style = MaterialTheme.typography.bodySmall)
+                    MarkdownChangelog(changelogText)
                 }
             },
             confirmButton = { TextButton(onClick = { showChangelog = false }) { Text("Fermer") } }
         )
     }
+}
+
+@Composable
+private fun MarkdownChangelog(markdown: String) {
+    val lines = markdown.lines()
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        lines.forEach { rawLine ->
+            val line = rawLine.trim()
+            when {
+                line.isEmpty() -> Spacer(Modifier.height(4.dp))
+                line.startsWith("#") -> {
+                    val level = line.takeWhile { it == '#' }.length.coerceIn(1, 6)
+                    val heading = line.dropWhile { it == '#' }.trim()
+                    val style = when (level) {
+                        1 -> MaterialTheme.typography.titleLarge
+                        2 -> MaterialTheme.typography.titleMedium
+                        else -> MaterialTheme.typography.titleSmall
+                    }
+                    Text(
+                        text = markdownInline(heading),
+                        style = style,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+                line.startsWith("- ") || line.startsWith("* ") || line.startsWith("+ ") ->
+                    Text(
+                        text = markdownInline("•  " + line.drop(2)),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                line.matches(Regex("""^\d+\.\s+.*""")) ->
+                    Text(markdownInline(line), style = MaterialTheme.typography.bodySmall)
+                line.startsWith("> ") ->
+                    Text(
+                        markdownInline(line.drop(2)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 12.dp)
+                    )
+                else -> Text(markdownInline(line), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun markdownInline(source: String) = buildAnnotatedString {
+    val tokenPattern = Regex("""(\*\*.+?\*\*|`.+?`|\*.+?\*)""")
+    var cursor = 0
+    tokenPattern.findAll(source).forEach { match ->
+        append(source.substring(cursor, match.range.first))
+        val token = match.value
+        when {
+            token.startsWith("**") -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                append(token.removePrefix("**").removeSuffix("**"))
+            }
+            token.startsWith("`") -> withStyle(
+                SpanStyle(fontFamily = FontFamily.Monospace, background = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                append(token.removePrefix("`").removeSuffix("`"))
+            }
+            else -> withStyle(SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)) {
+                append(token.removePrefix("*").removeSuffix("*"))
+            }
+        }
+        cursor = match.range.last + 1
+    }
+    append(source.substring(cursor))
 }
 
 @Composable

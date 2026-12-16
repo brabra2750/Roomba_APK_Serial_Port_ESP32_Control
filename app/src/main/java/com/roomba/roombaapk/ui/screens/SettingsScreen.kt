@@ -1,5 +1,9 @@
 package com.roomba.roombaapk.ui.screens
 
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -65,6 +69,7 @@ import com.roomba.roombaapk.BuildConfig
 import com.roomba.roombaapk.data.model.AppSettings
 import com.roomba.roombaapk.data.model.ThemeMode
 import com.roomba.roombaapk.data.network.AppUpdateInfo
+import com.roomba.roombaapk.data.network.Esp32FirmwareRelease
 
 @Composable
 fun SettingsScreen(
@@ -78,14 +83,28 @@ fun SettingsScreen(
     isCheckingUpdate: Boolean,
     updateMessage: String?,
     updateInfo: AppUpdateInfo?,
+    espFirmware: String,
+    espFirmwareOnline: Boolean,
+    espFirmwareOtaEnabled: Boolean,
+    espFirmwareReady: Boolean,
+    isCheckingEsp32Firmware: Boolean,
+    esp32FirmwareUpdate: Esp32FirmwareRelease?,
+    esp32FirmwareMessage: String?,
+    isInstallingEsp32Firmware: Boolean,
+    onCheckEsp32Firmware: () -> Unit,
+    onInstallEsp32Firmware: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
-    onDemoModeChange: (Boolean) -> Unit,
     onSaveEspConnection: (host: String, port: String, token: String) -> Unit,
     onTestConnection: () -> Unit,
     onPollingIntervalChange: (Int) -> Unit,
     onHapticChange: (Boolean) -> Unit,
     onAutoWakeChange: (Boolean) -> Unit,
     onKeepScreenOnChange: (Boolean) -> Unit,
+    onNotificationsEnabledChange: (Boolean) -> Unit,
+    onShowNotificationsWhileAppOpenChange: (Boolean) -> Unit,
+    onLowBatteryAlertChange: (Boolean) -> Unit,
+    onLowBatteryThresholdChange: (Int) -> Unit,
+    onBackgroundMonitoringChange: (Boolean) -> Unit,
     onSignIn: (String, String) -> Unit,
     onCreateAccount: (String, String) -> Unit,
     onSignOut: () -> Unit,
@@ -97,6 +116,7 @@ fun SettingsScreen(
     onResetAllSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var hostInput by remember(settings.espHost) { mutableStateOf(settings.espHost) }
     var portInput by remember(settings.espPort) { mutableStateOf(settings.espPort.toString()) }
     var tokenInput by remember(settings.apiToken) { mutableStateOf(settings.apiToken) }
@@ -104,6 +124,8 @@ fun SettingsScreen(
     var passwordInput by remember { mutableStateOf("") }
     var showToken by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
+    var confirmEspFirmwareDialog by remember { mutableStateOf(false) }
+    var confirmResetStatsDialog by remember { mutableStateOf(false) }
     var confirmResetDialog by remember { mutableStateOf(false) }
 
     Column(
@@ -133,13 +155,6 @@ fun SettingsScreen(
         }
 
         SettingsSectionCard("Connexion ESP32", Icons.Rounded.Router) {
-            SwitchSettingRow(
-                "Mode Démo / Simulation",
-                "Simule un Roomba localement sans ESP32 physique",
-                settings.demoMode,
-                onDemoModeChange
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             OutlinedTextField(
                 value = hostInput, onValueChange = { hostInput = it },
                 label = { Text("Adresse IP ou hôte mDNS") },
@@ -278,10 +293,80 @@ fun SettingsScreen(
             SwitchSettingRow("Écran actif en télécommande", "Empêche la mise en veille pendant le pilotage", settings.keepScreenOnManual, onKeepScreenOnChange)
         }
 
-        SettingsSectionCard("Maintenance", Icons.Rounded.DeleteSweep) {
+        SettingsSectionCard("Notifications & alertes", Icons.Rounded.Notifications) {
+            SwitchSettingRow(
+                "Notifications d’état",
+                "Alertes de connexion, nettoyage, retour à la base et diagnostics",
+                settings.notificationsEnabled,
+                onNotificationsEnabledChange
+            )
+            if (settings.notificationsEnabled) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SwitchSettingRow(
+                    "Afficher les notifications dans l’application",
+                    "Désactivé : les alertes système apparaissent uniquement quand l’application est hors écran. La notification permanente de surveillance reste affichée si le suivi en arrière-plan est activé.",
+                    settings.showNotificationsWhileAppOpen,
+                    onShowNotificationsWhileAppOpenChange
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SwitchSettingRow(
+                    "Alerte de batterie faible",
+                    "Préviens quand le Roomba passe sous le seuil choisi",
+                    settings.lowBatteryAlertEnabled,
+                    onLowBatteryAlertChange
+                )
+                if (settings.lowBatteryAlertEnabled) {
+                    Text("Seuil de batterie", style = MaterialTheme.typography.labelLarge)
+                    IntervalSelector(
+                        values = listOf(10, 15, 20, 25, 30),
+                        selected = settings.lowBatteryThresholdPercent,
+                        labels = listOf("10 %", "15 %", "20 %", "25 %", "30 %"),
+                        onSelected = onLowBatteryThresholdChange
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SwitchSettingRow(
+                "Surveillance en arrière-plan",
+                "Continue le suivi quand l’application est masquée. Une notification permanente indique que la surveillance est active.",
+                settings.backgroundMonitoringEnabled,
+                onBackgroundMonitoringChange
+            )
+            Text(
+                "Les autorisations Android se gèrent aussi depuis les réglages système.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             OutlinedButton(
-                onClick = onResetStats, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
-            ) { Text("Effacer l'historique et les compteurs") }
+                onClick = {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Notifications, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Gérer les notifications Android")
+            }
+        }
+
+        SettingsSectionCard("Maintenance", Icons.Rounded.DeleteSweep) {
+            Text(
+                if (cloudEmail != null) {
+                    "Efface les compteurs de l’ESP32, l’historique local et les cycles Firebase. L’ESP32 doit être joignable."
+                } else {
+                    "Efface les compteurs de l’ESP32 et l’historique local. Connectez un compte pour effacer aussi Firebase."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = { confirmResetStatsDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("Effacer l’historique et les compteurs") }
             OutlinedButton(
                 onClick = { confirmResetDialog = true },
                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
@@ -289,7 +374,7 @@ fun SettingsScreen(
             ) { Text("Réinitialiser tous les paramètres") }
         }
 
-        SettingsSectionCard("Mise à jour de l’application", Icons.Rounded.SystemUpdate) {
+        SettingsSectionCard("Mises à jour de l’application et de l’ESP32", Icons.Rounded.SystemUpdate) {
             Text("Version installée : ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
             Button(
                 onClick = onCheckUpdates,
@@ -308,9 +393,110 @@ fun SettingsScreen(
                     Text("Télécharger et installer")
                 }
             }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text(
+                "Version du programme ESP32 : ${espFirmware.ifBlank { "Inconnue" }}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            if (!espFirmwareOnline) {
+                Text(
+                    "Connecte l’ESP32 pour lire sa version et vérifier les mises à jour.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (!espFirmwareOtaEnabled) {
+                Text(
+                    "Pour autoriser l’OTA, définis le même jeton API dans le programme ESP32 et dans les paramètres de l’application.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (!espFirmwareReady) {
+                Text(
+                    "La mise à jour est disponible lorsque le Roomba est à l’arrêt ou sur sa base.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Button(
+                onClick = onCheckEsp32Firmware,
+                enabled = espFirmwareOnline && !isCheckingEsp32Firmware && !isInstallingEsp32Firmware,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isCheckingEsp32Firmware) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Rounded.SystemUpdate, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Vérifier le firmware ESP32")
+            }
+            esp32FirmwareMessage?.let { StatusMessage(it) }
+            esp32FirmwareUpdate?.takeIf { it.isNewer }?.let { firmware ->
+                Text(
+                    "Version ${firmware.versionName} disponible",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Button(
+                    onClick = { confirmEspFirmwareDialog = true },
+                    enabled = espFirmwareOnline && espFirmwareOtaEnabled && espFirmwareReady && !isInstallingEsp32Firmware,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isInstallingEsp32Firmware) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    else Icon(Icons.Rounded.SystemUpdate, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isInstallingEsp32Firmware) "Mise à jour en cours…" else "Télécharger et installer le firmware")
+                }
+            }
         }
 
         Spacer(Modifier.height(8.dp))
+    }
+
+    if (confirmEspFirmwareDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmEspFirmwareDialog = false },
+            title = { Text("Mettre à jour le firmware ESP32 ?") },
+            text = {
+                Text(
+                    "Le Roomba doit rester à l’arrêt ou sur sa base. Garde l’ESP32 alimenté et le téléphone connecté au même réseau Wi-Fi jusqu’à son redémarrage."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    confirmEspFirmwareDialog = false
+                    onInstallEsp32Firmware()
+                }) {
+                    Text("Lancer la mise à jour")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmEspFirmwareDialog = false }) { Text("Annuler") }
+            }
+        )
+    }
+
+    if (confirmResetStatsDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmResetStatsDialog = false },
+            title = { Text("Effacer toutes les données de nettoyage ?") },
+            text = {
+                Text(
+                    if (cloudEmail != null) {
+                        "Cette action supprimera les cycles du téléphone et de Firebase, ainsi que les compteurs persistés sur l’ESP32."
+                    } else {
+                        "Cette action supprimera les cycles locaux et les compteurs persistés sur l’ESP32. Firebase ne sera pas modifié sans compte connecté."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(onClick = { confirmResetStatsDialog = false; onResetStats() }) {
+                    Text("Tout effacer")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResetStatsDialog = false }) { Text("Annuler") }
+            }
+        )
     }
 
     if (confirmResetDialog) {

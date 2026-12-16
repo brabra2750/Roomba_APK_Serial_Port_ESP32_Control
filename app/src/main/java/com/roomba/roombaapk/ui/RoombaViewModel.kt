@@ -15,12 +15,15 @@ import com.roomba.roombaapk.data.model.SuctionPower
 import com.roomba.roombaapk.data.model.ThemeMode
 import com.roomba.roombaapk.data.network.AppUpdateInfo
 import com.roomba.roombaapk.data.network.Esp32ApiClient
+import com.roomba.roombaapk.data.network.Esp32FirmwareRelease
+import com.roomba.roombaapk.data.network.Esp32FirmwareUpdateRepository
 import com.roomba.roombaapk.data.network.GitHubUpdateRepository
 import com.roomba.roombaapk.data.repository.CycleSyncResult
-import com.roomba.roombaapk.data.repository.DemoRoombaSimulator
+import com.roomba.roombaapk.data.repository.CleaningScheduleScheduler
 import com.roomba.roombaapk.data.repository.FirebaseCycleSyncRepository
 import com.roomba.roombaapk.data.repository.HistorySyncScheduler
 import com.roomba.roombaapk.data.repository.SettingsRepository
+import com.roomba.roombaapk.service.RoombaMonitoringService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -30,6 +33,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -37,7 +42,7 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
     private val app = application
     private val settingsRepository = SettingsRepository(application)
     private val apiClient = Esp32ApiClient()
-    private val simulator = DemoRoombaSimulator()
+    private val esp32FirmwareRepository = Esp32FirmwareUpdateRepository()
     private val cycleRepository = CleaningCycleRepository(application)
     private val cloudRepository = FirebaseCycleSyncRepository(application)
     private val updateRepository = GitHubUpdateRepository(application)
@@ -53,10 +58,10 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
     private val _settingsLoaded = MutableStateFlow(false)
     val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
 
-    private val _roombaState = MutableStateFlow(simulator.currentState())
+    private val _roombaState = MutableStateFlow(RoombaState())
     val roombaState: StateFlow<RoombaState> = _roombaState.asStateFlow()
 
-    private val _cleaningLogs = MutableStateFlow(simulator.currentLogs())
+    private val _cleaningLogs = MutableStateFlow<List<CleaningLogEntry>>(emptyList())
     val cleaningLogs: StateFlow<List<CleaningLogEntry>> = _cleaningLogs.asStateFlow()
 
     private val _statusBannerMessage = MutableStateFlow<String?>(null)
@@ -87,17 +92,110 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
     private val _updateMessage = MutableStateFlow<String?>(null)
     val updateMessage: StateFlow<String?> = _updateMessage.asStateFlow()
 
+    private val _checkingEsp32Firmware = MutableStateFlow(false)
+    val isCheckingEsp32Firmware: StateFlow<Boolean> = _checkingEsp32Firmware.asStateFlow()
+    private val _esp32FirmwareUpdate = MutableStateFlow<Esp32FirmwareRelease?>(null)
+    val esp32FirmwareUpdate: StateFlow<Esp32FirmwareRelease?> = _esp32FirmwareUpdate.asStateFlow()
+    private val _esp32FirmwareMessage = MutableStateFlow<String?>(null)
+    val esp32FirmwareMessage: StateFlow<String?> = _esp32FirmwareMessage.asStateFlow()
+    private val _installingEsp32Firmware = MutableStateFlow(false)
+    val isInstallingEsp32Firmware: StateFlow<Boolean> = _installingEsp32Firmware.asStateFlow()
+
     init {
+        viewModelScope.launch {
+            var previousRealState: RoombaState? = null
+            var lowBatteryAlertSent = false
+            roombaState.collect { current ->
+                val currentSettings = settings.value
+                val hasCurrentTelemetry =
+                    current.status != RoombaStatus.OFFLINE && current.lastUpdatedMillis > 0L
+                val belowBatteryThreshold =
+                    hasCurrentTelemetry &&
+                    !current.isCharging &&
+                    !current.isDocked &&
+                    current.batteryPercent <= currentSettings.lowBatteryThresholdPercent
+
+                if (!currentSettings.backgroundMonitoringEnabled && currentSettings.notificationsEnabled && currentSettings.lowBatteryAlertEnabled &&
+                    belowBatteryThreshold && !lowBatteryAlertSent
+                ) {
+                    com.roomba.roombaapk.notifications.RoombaStatusNotifications.showLowBattery(
+                        app,
+                        current,
+                        currentSettings.lowBatteryThresholdPercent,
+                        currentSettings.showNotificationsWhileAppOpen
+                    )
+                    lowBatteryAlertSent = true
+                }
+                if (!belowBatteryThreshold ||
+                    current.batteryPercent >= currentSettings.lowBatteryThresholdPercent + 5
+                ) {
+                    lowBatteryAlertSent = false
+                }
+
+                val previous = previousRealState
+                val newCycleArchived = previous != null &&
+                    current.lastCycleId != null &&
+                    current.lastCycleId != previous.lastCycleId
+                if (previous?.status == RoombaStatus.CLEANING &&
+                    current.status !in setOf(RoombaStatus.CLEANING, RoombaStatus.PAUSED, RoombaStatus.RETURNING)
+                ) {
+                    val stopMessage = when {
+                        current.status == RoombaStatus.ERROR ->
+                            "Le Roomba a interrompu son cycle : ${current.errorMessage ?: current.lastErrorMessage ?: "une erreur a été détectée"}"
+                        current.status == RoombaStatus.OFFLINE ->
+                            "La connexion au Roomba a été perdue pendant le cycle."
+                        newCycleArchived && current.lastCycleStatus.equals("Arrêté", ignoreCase = true) ->
+                            "Le Roomba a arrêté son cycle après ${current.lastCycleDurationSec / 60} min."
+                        newCycleArchived && !current.lastCycleError.isNullOrBlank() ->
+                            "Le cycle a été interrompu : ${current.lastCycleError}"
+                        newCycleArchived -> "Le cycle de nettoyage est terminé."
+                        else -> "Le Roomba a quitté le mode nettoyage avant la fin du cycle."
+                    }
+                    showFeedback(stopMessage)
+                }
+                if (!currentSettings.backgroundMonitoringEnabled && currentSettings.notificationsEnabled &&
+                    previous != null && !newCycleArchived &&
+                    (current.status != previous.status ||
+                        (current.status in setOf(RoombaStatus.ERROR, RoombaStatus.OFFLINE) &&
+                            current.errorMessage != previous.errorMessage))
+                ) {
+                    com.roomba.roombaapk.notifications.RoombaStatusNotifications.show(
+                        app,
+                        current,
+                        currentSettings.showNotificationsWhileAppOpen
+                    )
+                }
+                previousRealState = current
+            }
+        }
+        var previousBackgroundMonitoringEnabled: Boolean? = null
         viewModelScope.launch {
             settingsRepository.settingsFlow.collectLatest { current ->
                 _settingsLoaded.value = true
                 _manualSpeedMmSec.value = current.manualSpeedMmSec
                 HistorySyncScheduler.schedule(app, current.autoSyncMinutes)
+                if (previousBackgroundMonitoringEnabled != current.backgroundMonitoringEnabled) {
+                    if (current.backgroundMonitoringEnabled) RoombaMonitoringService.start(app)
+                    else RoombaMonitoringService.stop(app)
+                    previousBackgroundMonitoringEnabled = current.backgroundMonitoringEnabled
+                }
             }
         }
         viewModelScope.launch {
+            combine(
+                settingsRepository.schedulesFlow,
+                settingsRepository.settingsFlow
+            ) { schedules, currentSettings ->
+                schedules to currentSettings.automaticSchedulesEnabled
+            }
+                .distinctUntilChanged()
+                .collectLatest { (currentSchedules, enabled) ->
+                    CleaningScheduleScheduler.replaceAll(app, currentSchedules, enabled)
+                }
+        }
+        viewModelScope.launch {
             cycleRepository.logs.collectLatest { stored ->
-                if (!settings.value.demoMode) _cleaningLogs.value = stored
+                _cleaningLogs.value = stored
             }
         }
         viewModelScope.launch {
@@ -107,8 +205,11 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
                         .catch { failure ->
                             _syncMessage.value = "Écoute cloud interrompue : ${failure.localizedMessage}"
                         }
-                        .collectLatest { remoteEntries ->
-                            cycleRepository.mergeRemote(remoteEntries)
+                        .collectLatest { remoteSnapshot ->
+                            cycleRepository.replaceSyncedRemote(
+                                remoteSnapshot.entries,
+                                remoteSnapshot.resetAtMillis
+                            )
                         }
                 }
             }
@@ -117,12 +218,8 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             for ((velocity, radius) in driveCommands) {
                 val currentSettings = settings.value
-                if (currentSettings.demoMode) {
-                    if (velocity == 0) showFeedback("Télécommande : arrêt")
-                } else {
-                    apiClient.sendDrive(currentSettings, velocity, radius)
-                        .onFailure { showFeedback("Erreur pilotage : ${it.message}") }
-                }
+                apiClient.sendDrive(currentSettings, velocity, radius)
+                    .onFailure { showFeedback("Erreur pilotage : ${it.message}") }
             }
         }
         startPollingLoop()
@@ -132,23 +229,14 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             settings.collectLatest { currentSettings ->
                 while (true) {
-                    if (currentSettings.demoMode) {
-                        _roombaState.value = simulator.tick(currentSettings.pollingIntervalSec).copy(
-                            espIp = "${currentSettings.espHost} (Démo)",
-                            espPort = currentSettings.espPort,
-                            isDemo = true
-                        )
-                        _cleaningLogs.value = simulator.currentLogs()
-                    } else {
-                        pollRealEsp32(currentSettings)
-                    }
+                    pollEsp32(currentSettings)
                     delay(currentSettings.pollingIntervalSec * 1000L)
                 }
             }
         }
     }
 
-    private suspend fun pollRealEsp32(currentSettings: AppSettings) {
+    private suspend fun pollEsp32(currentSettings: AppSettings) {
         apiClient.fetchStatus(currentSettings)
             .onSuccess { fetched ->
                 _roombaState.value = fetched
@@ -158,7 +246,6 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
                 val previous = _roombaState.value
                 _roombaState.value = previous.copy(
                     status = RoombaStatus.OFFLINE,
-                    isDemo = false,
                     espIp = currentSettings.espHost,
                     espPort = currentSettings.espPort,
                     latencyMs = null,
@@ -207,8 +294,21 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
         if (records.isEmpty()) return
         viewModelScope.launch {
             var insertedNewRecord = false
+            var insertedCycleRecord = false
             records.forEach { entry ->
-                insertedNewRecord = cycleRepository.addIfMissing(entry) || insertedNewRecord
+                val inserted = cycleRepository.addIfMissing(entry)
+                insertedNewRecord = inserted || insertedNewRecord
+                if (entry.id.startsWith("esp32-cycle-")) insertedCycleRecord = inserted
+            }
+            val notificationSettings = settings.value
+            if (insertedCycleRecord && notificationSettings.notificationsEnabled &&
+                !notificationSettings.backgroundMonitoringEnabled
+            ) {
+                com.roomba.roombaapk.notifications.RoombaStatusNotifications.showCycleSummary(
+                    app,
+                    state,
+                    notificationSettings.showNotificationsWhileAppOpen
+                )
             }
             if (insertedNewRecord && cloudRepository.currentEmail != null) {
                 if (_syncing.value) HistorySyncScheduler.syncSoon(app) else syncHistoryNow()
@@ -217,15 +317,7 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun refreshNow() {
-        viewModelScope.launch {
-            val current = settings.value
-            if (current.demoMode) {
-                _roombaState.value = simulator.tick(1).copy(
-                    espIp = "${current.espHost} (Démo)",
-                    espPort = current.espPort
-                )
-            } else pollRealEsp32(current)
-        }
+        viewModelScope.launch { pollEsp32(settings.value) }
     }
 
     fun startClean() = sendRoombaCommand("clean")
@@ -264,52 +356,34 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
     private fun updateMotors(mainBrush: Boolean, sideBrush: Boolean, vacuumOn: Boolean) {
         viewModelScope.launch {
             val current = settings.value
-            if (current.demoMode) {
-                _roombaState.value = simulator.setMotors(mainBrush, sideBrush, vacuumOn)
-            } else {
-                apiClient.sendMotors(current, mainBrush, sideBrush, vacuumOn)
-                    .onSuccess {
-                        _roombaState.value = _roombaState.value.copy(
-                            mainBrushOn = mainBrush,
-                            sideBrushOn = sideBrush,
-                            vacuumOn = vacuumOn
-                        )
-                    }
-                    .onFailure { showFeedback("Erreur moteurs : ${it.message}") }
-            }
+            apiClient.sendMotors(current, mainBrush, sideBrush, vacuumOn)
+                .onSuccess {
+                    _roombaState.value = _roombaState.value.copy(
+                        mainBrushOn = mainBrush,
+                        sideBrushOn = sideBrush,
+                        vacuumOn = vacuumOn
+                    )
+                }
+                .onFailure { showFeedback("Erreur moteurs : ${it.message}") }
         }
     }
 
     private fun sendRoombaCommand(command: String) {
         viewModelScope.launch {
             val current = settings.value
-            if (current.demoMode) {
-                if (current.autoWakeBeforeClean &&
-                    (command == "clean" || command == "spot") &&
-                    _roombaState.value.status == RoombaStatus.IDLE
-                ) simulator.applyCommand("wake")
-                val (updated, feedback) = simulator.applyCommand(command)
-                _roombaState.value = updated.copy(
-                    espIp = "${current.espHost} (Démo)",
-                    espPort = current.espPort
-                )
-                _cleaningLogs.value = simulator.currentLogs()
-                showFeedback(feedback)
-            } else {
-                if (current.autoWakeBeforeClean &&
-                    (command == "clean" || command == "spot") &&
-                    _roombaState.value.status == RoombaStatus.IDLE
-                ) {
-                    apiClient.sendCommand(current, "wake")
-                    delay(200)
-                }
-                apiClient.sendCommand(current, command)
-                    .onSuccess { message ->
-                        showFeedback("ESP32 : $message")
-                        pollRealEsp32(current)
-                    }
-                    .onFailure { error -> showFeedback("Erreur ESP32 : ${error.message}") }
+            if (current.autoWakeBeforeClean &&
+                (command == "clean" || command == "spot") &&
+                _roombaState.value.status == RoombaStatus.IDLE
+            ) {
+                apiClient.sendCommand(current, "wake")
+                delay(200)
             }
+            apiClient.sendCommand(current, command)
+                .onSuccess { message ->
+                    showFeedback("ESP32 : $message")
+                    pollEsp32(current)
+                }
+                .onFailure { error -> showFeedback("Erreur ESP32 : ${error.message}") }
         }
     }
 
@@ -331,33 +405,25 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
         driveCommands.trySend(velocityMmPerSec.coerceIn(-500, 500) to radiusMm)
     }
 
-    fun simulateStatus(status: RoombaStatus) {
-        if (!settings.value.demoMode) return
-        _roombaState.value = simulator.forceStatus(status).copy(
-            espIp = "${settings.value.espHost} (Démo)",
-            espPort = settings.value.espPort
-        )
-        showFeedback("État simulé : ${status.label}")
-    }
-
     fun testConnection() {
         viewModelScope.launch {
             _isTestingConnection.value = true
             _connectionTestResult.value = null
             val current = settings.value
-            if (current.demoMode) {
-                delay(400)
-                _connectionTestResult.value = "Mode Démo actif — simulation OK (12 ms)"
-            } else {
-                apiClient.ping(current)
-                    .onSuccess { latency ->
-                        _connectionTestResult.value = "ESP32 joignable sur ${current.baseUrl} (${latency} ms)"
-                        pollRealEsp32(current)
-                    }
-                    .onFailure { error -> _connectionTestResult.value = "Échec de connexion : ${error.message}" }
-            }
+            apiClient.ping(current)
+                .onSuccess { latency ->
+                    _connectionTestResult.value = "ESP32 joignable sur ${current.baseUrl} (${latency} ms)"
+                    pollEsp32(current)
+                }
+                .onFailure { error ->
+                    _connectionTestResult.value = "Échec de connexion : ${error.message}"
+                }
             _isTestingConnection.value = false
         }
+    }
+
+    fun completeFirstUse() {
+        viewModelScope.launch { settingsRepository.updateFirstUseCompleted() }
     }
 
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { settingsRepository.updateThemeMode(mode) }
@@ -370,18 +436,22 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setDemoMode(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.updateDemoMode(enabled)
-            _connectionTestResult.value = null
-            showFeedback(if (enabled) "Mode Démo activé" else "Connexion ESP32 réelle activée")
-        }
-    }
-
     fun setPollingInterval(seconds: Int) = viewModelScope.launch { settingsRepository.updatePollingInterval(seconds) }
     fun setHapticEnabled(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateHapticEnabled(enabled) }
     fun setAutoWake(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateAutoWake(enabled) }
     fun setKeepScreenOn(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateKeepScreenOn(enabled) }
+    fun setNotificationsEnabled(enabled: Boolean) =
+        viewModelScope.launch { settingsRepository.updateNotificationsEnabled(enabled) }
+    fun setShowNotificationsWhileAppOpen(enabled: Boolean) =
+        viewModelScope.launch { settingsRepository.updateShowNotificationsWhileAppOpen(enabled) }
+    fun setLowBatteryAlertEnabled(enabled: Boolean) =
+        viewModelScope.launch { settingsRepository.updateLowBatteryAlertEnabled(enabled) }
+    fun setLowBatteryThreshold(percent: Int) =
+        viewModelScope.launch { settingsRepository.updateLowBatteryThreshold(percent) }
+    fun setAutomaticSchedulesEnabled(enabled: Boolean) =
+        viewModelScope.launch { settingsRepository.updateAutomaticSchedulesEnabled(enabled) }
+    fun setBackgroundMonitoringEnabled(enabled: Boolean) =
+        viewModelScope.launch { settingsRepository.updateBackgroundMonitoringEnabled(enabled) }
 
     fun setAutoSyncMinutes(minutes: Int) {
         viewModelScope.launch {
@@ -486,6 +556,96 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun checkEsp32FirmwareUpdate() {
+        viewModelScope.launch {
+            val current = _roombaState.value
+            if (current.lastUpdatedMillis == 0L || current.status == RoombaStatus.OFFLINE) {
+                _esp32FirmwareMessage.value = "Connecte l’ESP32 pour vérifier sa version."
+                return@launch
+            }
+            _checkingEsp32Firmware.value = true
+            _esp32FirmwareUpdate.value = null
+            _esp32FirmwareMessage.value = "Recherche d’un firmware sur GitHub…"
+            try {
+                val result = esp32FirmwareRepository.findLatest(current.espFirmware)
+                val release = result.getOrNull()
+                when {
+                    result.isFailure -> {
+                        _esp32FirmwareMessage.value =
+                            "Vérification impossible : ${result.exceptionOrNull()?.localizedMessage ?: "erreur réseau"}"
+                    }
+                    release == null -> {
+                        _esp32FirmwareMessage.value =
+                            "Aucun fichier roomba-esp32-vX.Y.Z.bin trouvé dans les releases GitHub."
+                    }
+                    else -> {
+                        _esp32FirmwareUpdate.value = release
+                        _esp32FirmwareMessage.value = if (release.isNewer) {
+                            "Version ${release.versionName} disponible."
+                        } else {
+                            "Le firmware est à jour (${current.espFirmware})."
+                        }
+                    }
+                }
+            } finally {
+                _checkingEsp32Firmware.value = false
+            }
+        }
+    }
+
+    fun installEsp32FirmwareUpdate() {
+        val release = _esp32FirmwareUpdate.value
+        if (release == null || !release.isNewer) {
+            _esp32FirmwareMessage.value = "Aucune mise à jour ESP32 disponible."
+            return
+        }
+        val current = _roombaState.value
+        if (current.status !in setOf(RoombaStatus.ONLINE, RoombaStatus.IDLE, RoombaStatus.CHARGING)) {
+            _esp32FirmwareMessage.value = "Arrête le nettoyage et place le Roomba à l’arrêt ou sur sa base avant la mise à jour."
+            return
+        }
+        if (!current.otaEnabled) {
+            _esp32FirmwareMessage.value = "Configure le même jeton API dans le firmware ESP32 et dans les paramètres de l’application."
+            return
+        }
+
+        viewModelScope.launch {
+            _installingEsp32Firmware.value = true
+            var downloadedFile: java.io.File? = null
+            try {
+                _esp32FirmwareMessage.value = "Téléchargement du firmware ${release.versionName}…"
+                val download = esp32FirmwareRepository.download(release, app.cacheDir)
+                downloadedFile = download.getOrNull()
+                if (downloadedFile == null) {
+                    _esp32FirmwareMessage.value =
+                        "Téléchargement impossible : ${download.exceptionOrNull()?.localizedMessage ?: "fichier invalide"}"
+                    return@launch
+                }
+
+                _esp32FirmwareMessage.value = "Transfert OTA vers l’ESP32…"
+                val upload = apiClient.uploadFirmware(settings.value, downloadedFile)
+                if (upload.isFailure) {
+                    _esp32FirmwareMessage.value =
+                        "Échec OTA : ${upload.exceptionOrNull()?.localizedMessage ?: "erreur réseau"}"
+                    return@launch
+                }
+
+                _esp32FirmwareMessage.value = "Transfert terminé. L’ESP32 redémarre…"
+                delay(7000)
+                apiClient.fetchStatus(settings.value).onSuccess { updated ->
+                    _roombaState.value = updated
+                    _esp32FirmwareMessage.value = "Version détectée après redémarrage : ${updated.espFirmware}"
+                }.onFailure {
+                    _esp32FirmwareMessage.value =
+                        "Transfert accepté. L’ESP32 redémarre ; sa version sera actualisée à la reconnexion."
+                }
+            } finally {
+                downloadedFile?.delete()
+                _installingEsp32Firmware.value = false
+            }
+        }
+    }
+
     fun addSchedule(hour: Int, minute: Int, days: Set<Int>, mode: CleanMode) {
         viewModelScope.launch {
             val updated = schedules.value + CleaningSchedule(
@@ -519,11 +679,34 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resetStatistics() {
         viewModelScope.launch {
-            simulator.resetStats()
+            apiClient.resetStatistics(settings.value)
+                .onFailure { error ->
+                    showFeedback("ESP32 inaccessible : impossible d’effacer les compteurs (${error.message})")
+                    return@launch
+                }
+
+            val cloudAccountConnected = cloudRepository.currentEmail != null
+            if (cloudAccountConnected) {
+                val cloudReset = cloudRepository.clearRemoteCycles()
+                if (cloudReset.isFailure) {
+                    showFeedback(
+                        "Compteurs ESP32 effacés, mais Firebase a refusé la suppression : " +
+                            (cloudReset.exceptionOrNull()?.localizedMessage ?: "erreur inconnue")
+                    )
+                    return@launch
+                }
+            }
+
             cycleRepository.clearAll()
             _cleaningLogs.value = emptyList()
-            _roombaState.value = simulator.currentState()
-            showFeedback("Historique local effacé")
+            pollEsp32(settings.value)
+            showFeedback(
+                if (cloudAccountConnected) {
+                    "Historique et compteurs effacés sur l’ESP32, ce téléphone et Firebase"
+                } else {
+                    "Historique et compteurs effacés sur l’ESP32 et ce téléphone ; Firebase non connecté"
+                }
+            )
         }
     }
 

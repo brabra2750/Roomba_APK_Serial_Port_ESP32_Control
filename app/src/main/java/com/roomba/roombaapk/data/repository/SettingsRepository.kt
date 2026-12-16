@@ -27,7 +27,6 @@ class SettingsRepository(private val context: Context) {
         val ESP_PORT = intPreferencesKey("esp_port")
         val API_TOKEN = stringPreferencesKey("api_token")
         val POLLING_INTERVAL = intPreferencesKey("polling_interval_sec")
-        val DEMO_MODE = booleanPreferencesKey("demo_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val HAPTIC_ENABLED = booleanPreferencesKey("haptic_enabled")
         val AUTO_WAKE = booleanPreferencesKey("auto_wake_before_clean")
@@ -35,6 +34,13 @@ class SettingsRepository(private val context: Context) {
         val MANUAL_SPEED = intPreferencesKey("manual_speed_mm_sec")
         val DRIVE_CONTROL = stringPreferencesKey("drive_control_mode")
         val AUTO_SYNC_MINUTES = intPreferencesKey("auto_sync_minutes")
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val SHOW_NOTIFICATIONS_WHILE_APP_OPEN = booleanPreferencesKey("show_notifications_while_app_open")
+        val LOW_BATTERY_ALERT_ENABLED = booleanPreferencesKey("low_battery_alert_enabled")
+        val LOW_BATTERY_THRESHOLD = intPreferencesKey("low_battery_threshold_percent")
+        val AUTOMATIC_SCHEDULES_ENABLED = booleanPreferencesKey("automatic_schedules_enabled")
+        val BACKGROUND_MONITORING_ENABLED = booleanPreferencesKey("background_monitoring_enabled")
+        val FIRST_USE_COMPLETED = booleanPreferencesKey("first_use_completed")
         val SCHEDULES_JSON = stringPreferencesKey("schedules_json")
     }
 
@@ -44,20 +50,28 @@ class SettingsRepository(private val context: Context) {
             espPort = prefs[Keys.ESP_PORT] ?: 80,
             apiToken = prefs[Keys.API_TOKEN] ?: "",
             pollingIntervalSec = prefs[Keys.POLLING_INTERVAL] ?: 2,
-            demoMode = prefs[Keys.DEMO_MODE] ?: true,
             themeMode = ThemeMode.entries.firstOrNull { it.storageValue == prefs[Keys.THEME_MODE] } ?: ThemeMode.AUTO,
             hapticEnabled = prefs[Keys.HAPTIC_ENABLED] ?: true,
             autoWakeBeforeClean = prefs[Keys.AUTO_WAKE] ?: true,
             keepScreenOnManual = prefs[Keys.KEEP_SCREEN_ON] ?: true,
             manualSpeedMmSec = (prefs[Keys.MANUAL_SPEED] ?: 220).coerceIn(80, 450),
             driveControlMode = DriveControlMode.fromStorage(prefs[Keys.DRIVE_CONTROL]),
-            autoSyncMinutes = (prefs[Keys.AUTO_SYNC_MINUTES] ?: 15).coerceIn(15, 1440)
+            autoSyncMinutes = (prefs[Keys.AUTO_SYNC_MINUTES] ?: 15).coerceIn(15, 1440),
+            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            showNotificationsWhileAppOpen = prefs[Keys.SHOW_NOTIFICATIONS_WHILE_APP_OPEN] ?: true,
+            lowBatteryAlertEnabled = prefs[Keys.LOW_BATTERY_ALERT_ENABLED] ?: true,
+            lowBatteryThresholdPercent = (prefs[Keys.LOW_BATTERY_THRESHOLD] ?: 20).coerceIn(5, 50),
+            automaticSchedulesEnabled = prefs[Keys.AUTOMATIC_SCHEDULES_ENABLED] ?: false,
+            backgroundMonitoringEnabled = prefs[Keys.BACKGROUND_MONITORING_ENABLED] ?: false,
+            hasCompletedFirstUse = prefs[Keys.FIRST_USE_COMPLETED] ?: false
         )
     }
 
     val schedulesFlow: Flow<List<CleaningSchedule>> = context.dataStore.data.map { prefs ->
         val raw = prefs[Keys.SCHEDULES_JSON]
-        if (raw.isNullOrBlank()) defaultSchedules() else decodeSchedules(raw)
+        val schedules = if (raw.isNullOrBlank()) defaultSchedules() else decodeSchedules(raw)
+        // Retire the two sample schedules shipped by older versions on existing installs too.
+        schedules.filterNot { it.id == "sched-morning" || it.id == "sched-weekend" }
     }
 
     suspend fun updateThemeMode(mode: ThemeMode) {
@@ -70,10 +84,6 @@ class SettingsRepository(private val context: Context) {
             it[Keys.ESP_PORT] = port.coerceIn(1, 65535)
             it[Keys.API_TOKEN] = token.trim()
         }
-    }
-
-    suspend fun updateDemoMode(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.DEMO_MODE] = enabled }
     }
 
     suspend fun updatePollingInterval(seconds: Int) {
@@ -90,6 +100,34 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateAutoSyncMinutes(minutes: Int) {
         context.dataStore.edit { it[Keys.AUTO_SYNC_MINUTES] = minutes.coerceIn(15, 1440) }
+    }
+
+    suspend fun updateNotificationsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun updateShowNotificationsWhileAppOpen(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_NOTIFICATIONS_WHILE_APP_OPEN] = enabled }
+    }
+
+    suspend fun updateLowBatteryAlertEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LOW_BATTERY_ALERT_ENABLED] = enabled }
+    }
+
+    suspend fun updateLowBatteryThreshold(percent: Int) {
+        context.dataStore.edit { it[Keys.LOW_BATTERY_THRESHOLD] = percent.coerceIn(5, 50) }
+    }
+
+    suspend fun updateAutomaticSchedulesEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTOMATIC_SCHEDULES_ENABLED] = enabled }
+    }
+
+    suspend fun updateBackgroundMonitoringEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.BACKGROUND_MONITORING_ENABLED] = enabled }
+    }
+
+    suspend fun updateFirstUseCompleted() {
+        context.dataStore.edit { it[Keys.FIRST_USE_COMPLETED] = true }
     }
 
     suspend fun updateHapticEnabled(enabled: Boolean) {
@@ -109,19 +147,14 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun resetToDefaults() {
-        context.dataStore.edit { it.clear() }
+        context.dataStore.edit { preferences ->
+            val firstUseCompleted = preferences[Keys.FIRST_USE_COMPLETED] ?: false
+            preferences.clear()
+            if (firstUseCompleted) preferences[Keys.FIRST_USE_COMPLETED] = true
+        }
     }
 
-    private fun defaultSchedules(): List<CleaningSchedule> = listOf(
-        CleaningSchedule(
-            id = "sched-morning", hour = 9, minute = 30, days = setOf(1, 3, 5),
-            mode = CleanMode.CLEAN, suctionPower = SuctionPower.STANDARD, enabled = true
-        ),
-        CleaningSchedule(
-            id = "sched-weekend", hour = 11, minute = 0, days = setOf(6),
-            mode = CleanMode.CLEAN, suctionPower = SuctionPower.TURBO, enabled = false
-        )
-    )
+    private fun defaultSchedules(): List<CleaningSchedule> = emptyList()
 
     private fun encodeSchedules(schedules: List<CleaningSchedule>): String {
         val arr = JSONArray()

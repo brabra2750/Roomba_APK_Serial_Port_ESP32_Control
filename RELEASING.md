@@ -15,3 +15,5 @@ L’application compare le tag à sa version, télécharge le premier fichier `.
 ## Dépôt
 
 L’URL de l’API de releases est définie dans `GitHubUpdateRepository.RELEASE_API`. Si le dépôt change, mets aussi cette URL à jour. La vérification ne peut trouver de mise à jour qu’après la publication d’une release publique contenant un APK.
+
+La procédure pour publier le firmware ESP32 et l’activer en OTA est décrite dans [esp32/RELEASING_OTA.md](esp32/RELEASING_OTA.md).

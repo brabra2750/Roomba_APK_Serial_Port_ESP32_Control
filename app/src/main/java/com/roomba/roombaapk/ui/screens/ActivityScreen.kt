@@ -29,6 +29,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -47,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.roomba.roombaapk.data.model.CleanMode
 import com.roomba.roombaapk.data.model.CleaningLogEntry
@@ -54,6 +56,10 @@ import com.roomba.roombaapk.data.model.CleaningSchedule
 import com.roomba.roombaapk.data.model.RoombaState
 import com.roomba.roombaapk.ui.components.formatDuration
 import java.util.Locale
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 private val dayLabels = listOf(
     1 to "Lun",
@@ -70,9 +76,11 @@ fun ActivityScreen(
     state: RoombaState,
     schedules: List<CleaningSchedule>,
     logs: List<CleaningLogEntry>,
+    automaticSchedulesEnabled: Boolean,
     onAddSchedule: (hour: Int, minute: Int, days: Set<Int>, mode: CleanMode) -> Unit,
     onToggleSchedule: (String) -> Unit,
     onDeleteSchedule: (String) -> Unit,
+    onAutomaticSchedulesEnabledChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
@@ -112,6 +120,8 @@ fun ActivityScreen(
             )
         }
 
+        WeeklyCycleChart(logs)
+
         // Schedules Header
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -139,6 +149,39 @@ fun ActivityScreen(
                 Icon(imageVector = Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("Ajouter")
+            }
+        }
+
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Exécuter les programmes", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (automaticSchedulesEnabled) "Les horaires activés peuvent démarrer le Roomba automatiquement."
+                            else "Désactivé par défaut : activez cette option après avoir vérifié vos horaires.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = automaticSchedulesEnabled,
+                        onCheckedChange = onAutomaticSchedulesEnabledChange
+                    )
+                }
+                if (automaticSchedulesEnabled) {
+                    Text(
+                        "Android peut retarder un horaire. S’il arrive avec plus de 15 minutes de retard, il est ignoré.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -212,6 +255,52 @@ fun ActivityScreen(
             },
             onDismiss = { showAddDialog = false }
         )
+    }
+}
+
+@Composable
+private fun WeeklyCycleChart(logs: List<CleaningLogEntry>) {
+    val days = remember(logs) {
+        val today = LocalDate.now()
+        (6 downTo 0).map { offset ->
+            val date = today.minusDays(offset.toLong())
+            val minutes = logs.asSequence()
+                .filter { entry ->
+                    entry.durationSec > 0 &&
+                        Instant.ofEpochMilli(entry.timestampMillis)
+                            .atZone(ZoneId.systemDefault()).toLocalDate() == date
+                }
+                .sumOf { it.durationSec } / 60
+            date to minutes
+        }
+    }
+    val maxMinutes = days.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
+    val dayFormatter = remember { DateTimeFormatter.ofPattern("EEE d", Locale.FRANCE) }
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Temps de nettoyage • 7 jours", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (days.none { it.second > 0 }) {
+                Text("Aucun cycle enregistré cette semaine.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                days.forEach { (date, minutes) ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(date.format(dayFormatter), modifier = Modifier.width(48.dp), style = MaterialTheme.typography.labelSmall)
+                        LinearProgressIndicator(
+                            progress = { minutes.toFloat() / maxMinutes },
+                            modifier = Modifier.weight(1f).height(8.dp)
+                        )
+                        Text("$minutes min", modifier = Modifier.width(54.dp), textAlign = TextAlign.End, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
     }
 }
 

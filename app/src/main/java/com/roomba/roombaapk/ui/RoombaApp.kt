@@ -1,5 +1,12 @@
 package com.roomba.roombaapk.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -48,6 +55,7 @@ import com.roomba.roombaapk.data.model.RoombaState
 import com.roomba.roombaapk.data.model.RoombaStatus
 import com.roomba.roombaapk.data.model.ThemeMode
 import com.roomba.roombaapk.ui.screens.ActivityScreen
+import com.roomba.roombaapk.ui.screens.FirstUseAuthScreen
 import com.roomba.roombaapk.ui.screens.InfoScreen
 import com.roomba.roombaapk.ui.screens.RoombaScreen
 import com.roomba.roombaapk.ui.screens.SettingsScreen
@@ -78,10 +86,37 @@ fun RoombaApp(viewModel: RoombaViewModel = viewModel()) {
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
     val updateMessage by viewModel.updateMessage.collectAsStateWithLifecycle()
+    val isCheckingEsp32Firmware by viewModel.isCheckingEsp32Firmware.collectAsStateWithLifecycle()
+    val esp32FirmwareUpdate by viewModel.esp32FirmwareUpdate.collectAsStateWithLifecycle()
+    val esp32FirmwareMessage by viewModel.esp32FirmwareMessage.collectAsStateWithLifecycle()
+    val isInstallingEsp32Firmware by viewModel.isInstallingEsp32Firmware.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(AppDestination.ROOMBA) }
     var showSplash by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+    val notificationsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(settingsLoaded, showSplash, settings.hasCompletedFirstUse, cloudEmail) {
+        if (settingsLoaded &&
+            (settings.hasCompletedFirstUse || cloudEmail != null) &&
+            settings.notificationsEnabled &&
+            !showSplash &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            val permissionGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            val preferences = context.getSharedPreferences("roomba_permissions", 0)
+            if (!permissionGranted && !preferences.getBoolean("notifications_prompted", false)) {
+                preferences.edit().putBoolean("notifications_prompted", true).apply()
+                notificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     LaunchedEffect(settingsLoaded) {
         if (settingsLoaded && showSplash) {
@@ -89,6 +124,12 @@ fun RoombaApp(viewModel: RoombaViewModel = viewModel()) {
             showSplash = false
         }
     }
+    LaunchedEffect(cloudEmail, settings.hasCompletedFirstUse) {
+        if (cloudEmail != null && !settings.hasCompletedFirstUse) {
+            viewModel.completeFirstUse()
+        }
+    }
+
     LaunchedEffect(bannerMessage) {
         val message = bannerMessage
         if (!message.isNullOrBlank()) {
@@ -100,6 +141,16 @@ fun RoombaApp(viewModel: RoombaViewModel = viewModel()) {
     RoombaAPKTheme(themeMode = settings.themeMode) {
         if (showSplash) {
             RoombaLaunchAnimation()
+        } else if (!settings.hasCompletedFirstUse && cloudEmail == null) {
+            FirstUseAuthScreen(
+                cloudConfigured = viewModel.cloudConfigured,
+                cloudEmail = cloudEmail,
+                isSyncing = isSyncing,
+                message = syncMessage,
+                onSignIn = viewModel::signIn,
+                onCreateAccount = viewModel::createSyncAccount,
+                onContinueWithoutAccount = viewModel::completeFirstUse
+            )
         } else {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
@@ -140,7 +191,6 @@ fun RoombaApp(viewModel: RoombaViewModel = viewModel()) {
                                 onToggleVacuum = viewModel::toggleVacuum,
                                 onToggleMainBrush = viewModel::toggleMainBrush,
                                 onToggleSideBrush = viewModel::toggleSideBrush,
-                                onSimulateStatus = viewModel::simulateStatus,
                                 onControlModeChange = viewModel::updateDriveControlMode,
                                 onManualSpeedChange = viewModel::updateManualSpeed,
                                 onManualDrive = viewModel::manualDrive,
@@ -151,9 +201,11 @@ fun RoombaApp(viewModel: RoombaViewModel = viewModel()) {
                                 state = roombaState,
                                 schedules = schedules,
                                 logs = logs,
+                                automaticSchedulesEnabled = settings.automaticSchedulesEnabled,
                                 onAddSchedule = viewModel::addSchedule,
                                 onToggleSchedule = viewModel::toggleSchedule,
-                                onDeleteSchedule = viewModel::deleteSchedule
+                                onDeleteSchedule = viewModel::deleteSchedule,
+                                onAutomaticSchedulesEnabledChange = viewModel::setAutomaticSchedulesEnabled
                             )
 
                             AppDestination.SETTINGS -> SettingsScreen(
@@ -167,14 +219,32 @@ fun RoombaApp(viewModel: RoombaViewModel = viewModel()) {
                                 isCheckingUpdate = isCheckingUpdate,
                                 updateMessage = updateMessage,
                                 updateInfo = updateInfo,
+                                espFirmware = roombaState.espFirmware,
+                                espFirmwareOnline = roombaState.status != RoombaStatus.OFFLINE && roombaState.lastUpdatedMillis > 0L,
+                                espFirmwareOtaEnabled = roombaState.otaEnabled,
+                                espFirmwareReady = roombaState.status in setOf(
+                                    RoombaStatus.ONLINE,
+                                    RoombaStatus.IDLE,
+                                    RoombaStatus.CHARGING
+                                ),
+                                isCheckingEsp32Firmware = isCheckingEsp32Firmware,
+                                esp32FirmwareUpdate = esp32FirmwareUpdate,
+                                esp32FirmwareMessage = esp32FirmwareMessage,
+                                isInstallingEsp32Firmware = isInstallingEsp32Firmware,
+                                onCheckEsp32Firmware = viewModel::checkEsp32FirmwareUpdate,
+                                onInstallEsp32Firmware = viewModel::installEsp32FirmwareUpdate,
                                 onThemeModeChange = viewModel::setThemeMode,
-                                onDemoModeChange = viewModel::setDemoMode,
                                 onSaveEspConnection = viewModel::saveEspConnection,
                                 onTestConnection = viewModel::testConnection,
                                 onPollingIntervalChange = viewModel::setPollingInterval,
                                 onHapticChange = viewModel::setHapticEnabled,
                                 onAutoWakeChange = viewModel::setAutoWake,
                                 onKeepScreenOnChange = viewModel::setKeepScreenOn,
+                                onNotificationsEnabledChange = viewModel::setNotificationsEnabled,
+                                onShowNotificationsWhileAppOpenChange = viewModel::setShowNotificationsWhileAppOpen,
+                                onLowBatteryAlertChange = viewModel::setLowBatteryAlertEnabled,
+                                onLowBatteryThresholdChange = viewModel::setLowBatteryThreshold,
+                                onBackgroundMonitoringChange = viewModel::setBackgroundMonitoringEnabled,
                                 onSignIn = viewModel::signIn,
                                 onCreateAccount = viewModel::createSyncAccount,
                                 onSignOut = viewModel::signOutCloud,
@@ -268,7 +338,6 @@ private fun RoombaScreenLightPreview() {
             onToggleVacuum = {},
             onToggleMainBrush = {},
             onToggleSideBrush = {},
-            onSimulateStatus = {},
             onControlModeChange = {},
             onManualSpeedChange = {},
             onManualDrive = { _, _ -> },
@@ -282,8 +351,8 @@ private fun RoombaScreenLightPreview() {
 private fun RoombaScreenDarkPreview() {
     RoombaAPKTheme(themeMode = ThemeMode.DARK) {
         RoombaScreen(
-            state = RoombaState(status = RoombaStatus.OFFLINE, isDemo = false),
-            settings = AppSettings(demoMode = false),
+            state = RoombaState(status = RoombaStatus.OFFLINE),
+            settings = AppSettings(),
             manualSpeedMmSec = 220,
             controlMode = com.roomba.roombaapk.data.model.DriveControlMode.JOYSTICK,
             onRefresh = {},
@@ -295,7 +364,6 @@ private fun RoombaScreenDarkPreview() {
             onToggleVacuum = {},
             onToggleMainBrush = {},
             onToggleSideBrush = {},
-            onSimulateStatus = {},
             onControlModeChange = {},
             onManualSpeedChange = {},
             onManualDrive = { _, _ -> },

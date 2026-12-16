@@ -18,16 +18,17 @@
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
+#include <Update.h>
 
 // ===================== CONFIGURATION À MODIFIER =============================
 const char* WIFI_SSID     = "Roomba Moustache";
 const char* WIFI_PASSWORD = "Moustache";
 const char* MDNS_HOSTNAME = "roomba";          // Accessible via roomba.local
 const uint16_t HTTP_PORT  = 80;
-const char* API_TOKEN     = "";                // Laisser "" si aucun mot de passe, sinon identique à l'app
+const char* API_TOKEN     = "012345678910";                // Laisser "" si aucun mot de passe, sinon identique à l'app
 
 const char* ROOMBA_MODEL  = "iRobot Roomba 866";
-const char* FW_VERSION    = "ESP32-WROOM-32UE v1.4";
+const char* FW_VERSION    = "ESP32-WROOM-32UE v1.6.0";
 
 // Broches UART2 + BRC vers Roomba
 #define ROOMBA_RX_PIN   16   // Relié au TXD du Roomba (avec pont diviseur 5V -> 3.3V)
@@ -119,8 +120,13 @@ bool manualDriveActive = false;
 unsigned long lastPollMs = 0;
 unsigned long lastCleanTickMs = 0;
 unsigned long lastOiReplyMs = 0;
+unsigned long passiveDuringCleanSinceMs = 0;
 bool pendingReboot = false;
 unsigned long rebootAtMs = 0;
+bool otaUploadAuthorized = false;
+bool otaUploadFailed = false;
+bool otaUploadComplete = false;
+String otaUploadError = "";
 
 // --------------------- OUTILS ROOMBA OI -------------------------------------
 
@@ -216,12 +222,15 @@ void clearRoombaError() {
 }
 
 void playLocateSong() {
-  // Chanson #0 de 3 notes pour localiser le Roomba
+  // Sonnerie de localisation claire, avec une montée suivie d'un appel aigu.
   const uint8_t song[] = {
-    OI::SONG, 0, 3,
-    72, 16,
-    76, 16,
-    79, 24
+    OI::SONG, 0, 6,
+    79, 12,
+    86, 12,
+    91, 24,
+    86, 12,
+    91, 12,
+    98, 32
   };
   RoombaSerial.write(song, sizeof(song));
   delay(20);
@@ -368,8 +377,24 @@ void pollRoombaSensors() {
     telemetry.vacuumOn = false;
     telemetry.mainBrush = false;
     telemetry.sideBrush = false;
+    passiveDuringCleanSinceMs = 0;
+  } else if (telemetry.status == "cleaning" && telemetry.oiMode == 1) {
+    // Une sortie durable du mode Safe/Full indique que le Roomba a interrompu
+    // le cycle (bouton physique, veille ou arrêt OI). Ignorer les transitions brèves.
+    if (passiveDuringCleanSinceMs == 0) passiveDuringCleanSinceMs = millis();
+    if (millis() - passiveDuringCleanSinceMs >= 5000) {
+      archiveCleanSessionIfNeeded("Arrêté");
+      telemetry.status = "online";
+      telemetry.vacuumOn = false;
+      telemetry.mainBrush = false;
+      telemetry.sideBrush = false;
+      passiveDuringCleanSinceMs = 0;
+    }
   } else if (telemetry.status == "offline") {
     telemetry.status = "online";
+    passiveDuringCleanSinceMs = 0;
+  } else {
+    passiveDuringCleanSinceMs = 0;
   }
 }
 
@@ -448,6 +473,102 @@ void handlePing() {
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
+bool isOtaRequestAuthorized() {
+  if (strlen(API_TOKEN) == 0 || !server.hasHeader("Authorization")) return false;
+  return server.header("Authorization") == String("Bearer ") + API_TOKEN;
+}
+
+void handleOtaUpload() {
+  HTTPUpload& upload = server.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    otaUploadAuthorized = isOtaRequestAuthorized();
+    otaUploadFailed = false;
+    otaUploadComplete = false;
+    otaUploadError = "";
+    if (!otaUploadAuthorized) {
+      otaUploadFailed = true;
+      otaUploadError = strlen(API_TOKEN) == 0 ?
+          "Configure un jeton API avant d’activer l’OTA." : "Jeton API invalide.";
+      return;
+    }
+    if (telemetry.status != "online" && telemetry.status != "idle" && telemetry.status != "charging") {
+      otaUploadFailed = true;
+      otaUploadError = "Arrête le Roomba ou place-le sur sa base avant la mise à jour.";
+      return;
+    }
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+      otaUploadFailed = true;
+      otaUploadError = Update.errorString();
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (!otaUploadAuthorized || otaUploadFailed) return;
+    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+      otaUploadFailed = true;
+      otaUploadError = Update.errorString();
+    }
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (!otaUploadAuthorized || otaUploadFailed) return;
+    if (Update.end(true) && Update.isFinished()) {
+      otaUploadComplete = true;
+    } else {
+      otaUploadFailed = true;
+      otaUploadError = Update.errorString();
+    }
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    Update.abort();
+    otaUploadFailed = true;
+    otaUploadError = "Transfert interrompu.";
+  }
+}
+
+void handleOtaComplete() {
+  if (strlen(API_TOKEN) == 0) {
+    server.send(403, "application/json", R"json({"error":"Configure API_TOKEN pour autoriser l’OTA."})json");
+    return;
+  }
+  if (!isOtaRequestAuthorized() || !otaUploadAuthorized) {
+    server.send(401, "application/json", R"json({"error":"Jeton API invalide."})json");
+    return;
+  }
+  if (otaUploadFailed || !otaUploadComplete) {
+    String response = String(R"json({"error":")json") +
+        escapeJson(otaUploadError.length() ? otaUploadError : "Firmware incomplet.") + R"json("})json";
+    server.send(500, "application/json", response);
+    return;
+  }
+
+  server.sendHeader("Connection", "close");
+  server.send(200, "application/json", R"json({"ok":true,"message":"Firmware installé, redémarrage en cours."})json");
+  pendingReboot = true;
+  rebootAtMs = millis() + 1500;
+}
+
+void handleResetStatistics() {
+  if (!checkAuth()) return;
+
+  telemetry.totalRuns = 0;
+  telemetry.totalHours = 0.0f;
+  telemetry.totalAreaM2 = 0;
+  telemetry.lastCycleId = "";
+  telemetry.lastCycleDurationSec = 0;
+  telemetry.lastCycleAreaM2 = 0.0f;
+  telemetry.lastCycleBatteryDelta = 0;
+  telemetry.lastCycleStatus = "Terminé";
+  telemetry.lastCycleError = "";
+  telemetry.lastErrorEventId = 0;
+  telemetry.lastErrorCode = 0;
+  telemetry.lastErrorMessage = "";
+  telemetry.errorCode = 0;
+  telemetry.errorMessage = "";
+
+  preferences.putUInt("last_error_id", 0);
+  preferences.putInt("last_error_code", 0);
+  preferences.putString("last_error_msg", "");
+  persistStatistics();
+
+  server.send(200, "application/json", "{\"ok\":true,\"message\":\"Statistiques effacees\"}");
+}
+
 void handleStatus() {
   if (!checkAuth()) return;
 
@@ -455,6 +576,7 @@ void handleStatus() {
   unsigned long uptimeSec = millis() / 1000UL;
 
   String json = "{";
+  json += R"json("ota_enabled":)json" + String(strlen(API_TOKEN) > 0 ? "true" : "false") + ",";
   json += "\"status\":\"" + telemetry.status + "\",";
   json += "\"battery\":" + String(telemetry.batteryPercent) + ",";
   json += "\"charging\":" + String(telemetry.charging ? "true" : "false") + ",";
@@ -659,6 +781,8 @@ void setup() {
 
   server.on("/api/ping",    HTTP_GET,  handlePing);
   server.on("/api/status",  HTTP_GET,  handleStatus);
+  server.on("/api/stats/reset", HTTP_POST, handleResetStatistics);
+  server.on("/api/ota", HTTP_POST, handleOtaComplete, handleOtaUpload);
   server.on("/api/command", HTTP_POST, handleCommand);
   server.on("/api/drive",   HTTP_POST, handleDrive);
   server.on("/api/motors",  HTTP_POST, handleMotors);

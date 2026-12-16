@@ -13,10 +13,10 @@ android {
 
     defaultConfig {
         applicationId = "com.roomba.roombaapk"
-        minSdk = 33
+        minSdk = 34
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.3"
+        versionCode = 4
+        versionName = "1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
