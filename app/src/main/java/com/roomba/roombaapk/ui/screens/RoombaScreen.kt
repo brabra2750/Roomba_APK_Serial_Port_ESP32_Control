@@ -83,6 +83,7 @@ fun RoombaScreen(
     onDock: () -> Unit,
     onSpot: () -> Unit,
     onStopOrSleep: () -> Unit,
+    onWake: () -> Unit,
     onLocate: () -> Unit,
     onToggleVacuum: () -> Unit,
     onToggleMainBrush: () -> Unit,
@@ -97,7 +98,7 @@ fun RoombaScreen(
     val haptic = LocalHapticFeedback.current
     var showManualSheet by remember { mutableStateOf(false) }
 
-    if (state.status == RoombaStatus.OFFLINE) {
+    if (state.status == RoombaStatus.OFFLINE || state.status == RoombaStatus.IDLE) {
         Box(
             modifier = modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
@@ -105,15 +106,34 @@ fun RoombaScreen(
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                RoombaStatusGif(status = RoombaStatus.OFFLINE)
+                RoombaStatusGif(status = state.status)
                 Text(
-                    text = "Roomba introuvable. Vérifiez les paramètres de connexion, le Roomba et l’ESP32.",
-                    style = MaterialTheme.typography.titleMedium,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurface
+                    text = state.status.label,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
                 )
+                Text(
+                    text = if (state.status == RoombaStatus.IDLE) {
+                        "Le Roomba est en veille. Réveillez-le pour actualiser ses informations."
+                    } else {
+                        state.errorMessage ?: "Le Roomba ne répond pas. Vérifiez les paramètres de connexion, le Roomba et l’ESP32."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onWake,
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Réveiller le Roomba")
+                }
             }
         }
         return
@@ -268,7 +288,6 @@ fun RoombaScreen(
         val (primaryLabel, primaryIcon) = when (state.status) {
             RoombaStatus.CLEANING -> "Mettre en pause" to Icons.Rounded.Pause
             RoombaStatus.PAUSED -> "Reprendre le nettoyage" to Icons.Rounded.PlayArrow
-            RoombaStatus.IDLE -> "Réveiller & Nettoyer" to Icons.Rounded.CleaningServices
             else -> "Démarrer le nettoyage" to Icons.Rounded.CleaningServices
         }
 

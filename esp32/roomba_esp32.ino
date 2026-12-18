@@ -28,7 +28,7 @@ const uint16_t HTTP_PORT  = 80;                 // Port de connexion au Roomba
 const char* API_TOKEN     = "012345678910";     // Laisser "" si aucun mot de passe, sinon identique à l'app
 
 const char* ROOMBA_MODEL  = "iRobot Roomba 866";
-const char* FW_VERSION    = "ESP32-WROOM-32UE v1.4";
+const char* FW_VERSION    = "ESP32-WROOM-32UE v1.6.1";
 
 // Broches UART2 + BRC vers Roomba
 #define ROOMBA_RX_PIN   16     // Relié au TXD du Roomba (avec pont diviseur 5V -> 3.3V)
@@ -121,6 +121,10 @@ unsigned long lastPollMs = 0;
 unsigned long lastCleanTickMs = 0;
 unsigned long lastOiReplyMs = 0;
 unsigned long passiveDuringCleanSinceMs = 0;
+constexpr unsigned long OI_SILENCE_TIMEOUT_MS = 6000UL;
+constexpr unsigned long WAKE_RESPONSE_TIMEOUT_MS = 6000UL;
+bool wakeResponsePending = false;
+unsigned long wakeResponseStartedAtMs = 0;
 bool pendingReboot = false;
 unsigned long rebootAtMs = 0;
 bool otaUploadAuthorized = false;
@@ -289,19 +293,18 @@ void pollRoombaSensors() {
   }
 
   if (readCount < sizeof(buf)) {
-    // Pas de réponse UART du Roomba
-    if (millis() - lastOiReplyMs > 6000) {
+    // Un silence UART ne modifie pas l'état interne du cycle. L'API calcule
+    // uniquement l'état à afficher, afin de préserver la détection existante.
+    if (millis() - lastOiReplyMs > OI_SILENCE_TIMEOUT_MS) {
       telemetry.oiConnected = false;
-      if (telemetry.status != "idle") {
-        telemetry.status = "offline";
-        telemetry.errorMessage = "Roomba injoignable sur UART";
-      }
     }
     return;
   }
 
+  const bool wakeConfirmed = wakeResponsePending;
   lastOiReplyMs = millis();
   telemetry.oiConnected = true;
+  wakeResponsePending = false;
 
   uint8_t bumpsWheels = buf[0];
   telemetry.bumperRight    = (bumpsWheels & 0x01) != 0;
@@ -332,6 +335,10 @@ void pollRoombaSensors() {
 
   telemetry.charging = (telemetry.chargingState >= 1 && telemetry.chargingState <= 3);
   telemetry.docked   = (telemetry.chargingState >= 1 && telemetry.chargingState <= 4);
+  if (wakeConfirmed && !telemetry.docked &&
+      (telemetry.status == "idle" || telemetry.status == "offline")) {
+    telemetry.status = "online";
+  }
   if (telemetry.status == "cleaning" && !telemetry.docked) {
     telemetry.cycleLeftDock = true;
   }
@@ -569,15 +576,28 @@ void handleResetStatistics() {
   server.send(200, "application/json", "{\"ok\":true,\"message\":\"Statistiques effacees\"}");
 }
 
+String statusForApi() {
+  if (wakeResponsePending) {
+    if (millis() - wakeResponseStartedAtMs >= WAKE_RESPONSE_TIMEOUT_MS) return "offline";
+    return "idle";
+  }
+  if (telemetry.oiConnected) return telemetry.status;
+  if (millis() - lastOiReplyMs <= OI_SILENCE_TIMEOUT_MS) return telemetry.status;
+  if (telemetry.status == "cleaning" || telemetry.status == "returning") return "paused";
+  if (telemetry.status == "online" || telemetry.status == "charging") return "idle";
+  return telemetry.status;
+}
+
 void handleStatus() {
   if (!checkAuth()) return;
 
   String ipStr = WiFi.localIP().toString();
+  String apiStatus = statusForApi();
   unsigned long uptimeSec = millis() / 1000UL;
 
   String json = "{";
   json += R"json("ota_enabled":)json" + String(strlen(API_TOKEN) > 0 ? "true" : "false") + ",";
-  json += "\"status\":\"" + telemetry.status + "\",";
+  json += "\"status\":\"" + apiStatus + "\",";
   json += "\"battery\":" + String(telemetry.batteryPercent) + ",";
   json += "\"charging\":" + String(telemetry.charging ? "true" : "false") + ",";
   json += "\"docked\":" + String(telemetry.docked ? "true" : "false") + ",";
@@ -692,7 +712,9 @@ void handleCommand() {
     message = "Roomba mis en veille";
   } else if (cmd == "wake") {
     wakeUpRoomba();
-    telemetry.status = "online";
+    wakeResponsePending = true;
+    wakeResponseStartedAtMs = millis();
+    telemetry.oiConnected = false;
     telemetry.errorCode = 0;
     telemetry.errorMessage = "";
     message = "Roomba reveille";

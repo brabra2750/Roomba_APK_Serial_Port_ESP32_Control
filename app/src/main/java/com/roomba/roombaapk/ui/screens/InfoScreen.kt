@@ -75,7 +75,7 @@ private const val ESP32_API_JSON_SAMPLE = """{
   "capacity_mah": 2580,
   "wifi_rssi": -54,
   "uptime_sec": 14820,
-  "firmware": "ESP32-WROOM-32UE v1.6.0",
+  "firmware": "ESP32-WROOM-32UE v1.5",
   "ota_enabled": true,
   "model": "iRobot Roomba 675",
   "bin_full": false,
@@ -230,6 +230,7 @@ fun InfoScreen(
             }
         }
 
+        if (state.status !in setOf(RoombaStatus.OFFLINE, RoombaStatus.IDLE)) {
         // Roomba Battery & Hardware Card
         InfoSectionCard(
             title = "Batterie & Matériel Roomba",
@@ -349,6 +350,8 @@ fun InfoScreen(
                     }
                 }
             }
+        }
+
         }
 
         InfoSectionCard(
