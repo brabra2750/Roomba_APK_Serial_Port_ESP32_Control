@@ -28,7 +28,7 @@ const uint16_t HTTP_PORT  = 80;                 // Port de connexion au Roomba
 const char* API_TOKEN     = "012345678910";     // Laisser "" si aucun mot de passe, sinon identique à l'app
 
 const char* ROOMBA_MODEL  = "iRobot Roomba 866";
-const char* FW_VERSION    = "ESP32-WROOM-32UE v1.6.1";
+const char* FW_VERSION    = "ESP32-WROOM-32UE v1.5";
 
 // Broches UART2 + BRC vers Roomba
 #define ROOMBA_RX_PIN   16     // Relié au TXD du Roomba (avec pont diviseur 5V -> 3.3V)
