@@ -1,14 +1,14 @@
 # Mettre à jour le firmware ESP32 par OTA
 
 L’application cherche dans les releases publiques du dépôt GitHub un fichier firmware nommé
-`roomba-esp32-vX.Y.Z.bin` (par exemple `roomba-esp32-v1.6.0.bin`). La version du nom de fichier
+`roomba-esp32-vX.Y.Z.bin` (par exemple `roomba-esp32-v1.5.bin`). La version du nom de fichier
 doit correspondre à la version indiquée dans `FW_VERSION` du programme.
 
 ## Première installation OTA
 
 Le firmware déjà installé ne connaît pas la route OTA. Flashe une première fois le nouveau
 `roomba_esp32.ino` par USB depuis Arduino IDE. Après ce flash, l’application doit afficher
-`ESP32-WROOM-32UE v1.6.0` et l’OTA devient disponible dès que le jeton API est configuré.
+`ESP32-WROOM-32UE v1.5` et l’OTA devient disponible dès que le jeton API est configuré.
 
 Dans Arduino IDE, choisis une table de partitions qui réserve deux partitions d’application
 pour l’OTA et vérifie que le binaire tient dans un emplacement. Une mise à jour OTA ne peut
@@ -22,10 +22,10 @@ OTA tant que ce jeton est vide et refuse les transferts non authentifiés.
 
 ## Publier une version
 
-1. Augmente `FW_VERSION`, par exemple `ESP32-WROOM-32UE v1.6.0`.
+1. Augmente `FW_VERSION`, par exemple `ESP32-WROOM-32UE v1.5`.
 2. Téléverse et vérifie le firmware par USB sur ton ESP32.
 3. Dans Arduino IDE, utilise **Sketch > Export compiled Binary**.
-4. Renomme le binaire principal en `roomba-esp32-v1.6.0.bin`. Ne joins pas les fichiers
+4. Renomme le binaire principal en `roomba-esp32-v1.5.bin`. Ne joins pas les fichiers
    bootloader, partitions ou fichiers de données.
 5. Ajoute ce fichier comme asset à une release publique du dépôt indiqué par
    `GitHubUpdateRepository.RELEASE_API`. Le firmware peut être joint à la release APK
