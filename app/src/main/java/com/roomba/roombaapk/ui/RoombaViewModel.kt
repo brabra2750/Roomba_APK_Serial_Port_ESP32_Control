@@ -330,7 +330,11 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
     fun returnToDock() = sendRoombaCommand("dock")
 
     fun stopAndSleep() {
-        val command = if (_roombaState.value.status in setOf(RoombaStatus.CLEANING, RoombaStatus.PAUSED)) "stop" else "sleep"
+        val command = when (_roombaState.value.status) {
+            RoombaStatus.OFFLINE, RoombaStatus.IDLE -> "wake"
+            RoombaStatus.CLEANING, RoombaStatus.PAUSED -> "stop"
+            else -> "sleep"
+        }
         sendRoombaCommand(command)
     }
 
@@ -531,7 +535,7 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
                 .onSuccess { info ->
                     _updateInfo.value = info
                     _updateMessage.value = when {
-                        info == null -> "Aucune version n’a été publiée sur GitHub."
+                        info == null -> "Aucune version publiée."
                         info.isNewer -> "Version ${info.versionName} disponible."
                         else -> "L’application est à jour (${com.roomba.roombaapk.BuildConfig.VERSION_NAME})."
                     }
@@ -565,7 +569,7 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
             }
             _checkingEsp32Firmware.value = true
             _esp32FirmwareUpdate.value = null
-            _esp32FirmwareMessage.value = "Recherche d’un firmware sur GitHub…"
+            _esp32FirmwareMessage.value = "Recherche d’un firmware..."
             try {
                 val result = esp32FirmwareRepository.findLatest(current.espFirmware)
                 val release = result.getOrNull()
@@ -576,7 +580,7 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     release == null -> {
                         _esp32FirmwareMessage.value =
-                            "Aucun fichier roomba-esp32-vX.Y.Z.bin trouvé dans les releases GitHub."
+                            "Aucune mise à jour publiée."
                     }
                     else -> {
                         _esp32FirmwareUpdate.value = release
@@ -605,7 +609,7 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (!current.otaEnabled) {
-            _esp32FirmwareMessage.value = "Configure le même jeton API dans le firmware ESP32 et dans les paramètres de l’application."
+            _esp32FirmwareMessage.value = "Jeton API Incorrect."
             return
         }
 
@@ -690,7 +694,7 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
                 val cloudReset = cloudRepository.clearRemoteCycles()
                 if (cloudReset.isFailure) {
                     showFeedback(
-                        "Compteurs ESP32 effacés, mais Firebase a refusé la suppression : " +
+                        "Compteurs ESP32 effacés, mais le Cloud a refusé la suppression : " +
                             (cloudReset.exceptionOrNull()?.localizedMessage ?: "erreur inconnue")
                     )
                     return@launch
@@ -702,9 +706,9 @@ class RoombaViewModel(application: Application) : AndroidViewModel(application) 
             pollEsp32(settings.value)
             showFeedback(
                 if (cloudAccountConnected) {
-                    "Historique et compteurs effacés sur l’ESP32, ce téléphone et Firebase"
+                    "Historique et compteurs effacés sur l’ESP32, ce téléphone et le Cloud"
                 } else {
-                    "Historique et compteurs effacés sur l’ESP32 et ce téléphone ; Firebase non connecté"
+                    "Historique et compteurs effacés sur l’ESP32 et ce téléphone ; Cloud non connecté"
                 }
             )
         }

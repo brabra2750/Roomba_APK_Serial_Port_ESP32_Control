@@ -44,13 +44,13 @@ class FirebaseCycleSyncRepository(context: Context) {
         if (isConfigured) FirebaseAuth.getInstance() else null
 
     suspend fun signIn(email: String, password: String): Result<String> = runCatching {
-        val auth = firebaseAuth() ?: error("Ajoutez app/google-services.json pour configurer Firebase.")
+        val auth = firebaseAuth() ?: error("Hmm... Il semble y avoir une erreur avec la synchronisation... Réessayer plus tard.")
         auth.signInWithEmailAndPassword(email.trim(), password).await()
         auth.currentUser?.email ?: email.trim()
     }
 
     suspend fun createAccount(email: String, password: String): Result<String> = runCatching {
-        val auth = firebaseAuth() ?: error("Ajoutez app/google-services.json pour configurer Firebase.")
+        val auth = firebaseAuth() ?: error("Hmm... Il semble y avoir une erreur avec la synchronisation... Réessayer plus tard.")
         auth.createUserWithEmailAndPassword(email.trim(), password).await()
         auth.currentUser?.email ?: email.trim()
     }
@@ -140,7 +140,7 @@ class FirebaseCycleSyncRepository(context: Context) {
     }
 
     suspend fun sync(): CycleSyncResult {
-        if (!isConfigured) return CycleSyncResult("Firebase n’est pas encore configuré.")
+        if (!isConfigured) return CycleSyncResult("La synchonisation n’est pas encore configuré.")
         val user = firebaseAuth()?.currentUser ?: return CycleSyncResult("Connectez-vous pour synchroniser.")
         return historyOperationMutex.withLock {
             runCatching {

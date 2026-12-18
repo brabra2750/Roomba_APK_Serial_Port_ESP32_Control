@@ -215,7 +215,7 @@ fun SettingsScreen(
         SettingsSectionCard("Synchronisation de l’historique", Icons.Rounded.CloudSync) {
             if (!cloudConfigured) {
                 Text(
-                    "Firebase n’est pas configuré. Ajoute app/google-services.json après avoir créé le projet Firebase. Les étapes sont dans FIREBASE_SETUP.md.",
+                    "Hmm... Il semble avoir un problème avec la synchronisation... Réessaye plus tard.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -402,13 +402,13 @@ fun SettingsScreen(
             )
             if (!espFirmwareOnline) {
                 Text(
-                    "Connecte l’ESP32 pour lire sa version et vérifier les mises à jour.",
+                    "ESP32 Déconnecté",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else if (!espFirmwareOtaEnabled) {
                 Text(
-                    "Pour autoriser l’OTA, définis le même jeton API dans le programme ESP32 et dans les paramètres de l’application.",
+                    "Jeton API Incorrect",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -482,7 +482,7 @@ fun SettingsScreen(
             text = {
                 Text(
                     if (cloudEmail != null) {
-                        "Cette action supprimera les cycles du téléphone et de Firebase, ainsi que les compteurs persistés sur l’ESP32."
+                        "Cette action supprimera les cycles du téléphone et de votre compte, ainsi que les compteurs persistés sur l’ESP32."
                     } else {
                         "Cette action supprimera les cycles locaux et les compteurs persistés sur l’ESP32. Firebase ne sera pas modifié sans compte connecté."
                     }
